@@ -198,7 +198,7 @@ horizontalSight-custom-nodes/
 │   └── _local_config_ignore/ 本机数据（git 忽略）
 ├── llama_cpp/               12 个 llama.cpp 节点（上游 fork，含 NOTICE）
 ├── danbooru/                Danbooru 标签表 zip（BooruTagNormalize 的数据源）
-├── example_workflows/       示例工作流 .7z 压缩包（每个含一个 JSON）
+├── example_workflows/       示例工作流 JSON（按用途/模型分类）
 └── README/                  README 截图
 ```
 
@@ -226,26 +226,22 @@ horizontalSight-custom-nodes/
 
 ## 示例工作流
 
-`example_workflows/` 是随仓库分发的示例工作流，按用途/模型分类：
+`example_workflows/` 是随仓库分发的示例工作流（明文 JSON），按用途/模型分类：
 
-| 分类                 | 数量  |
-| ------------------ | ---:|
-| `A1111（SD webui）/` | 2   |
-| `Krea2/`           | 2   |
-| `llama/`           | 2   |
-| `MiniMaxH3/`       | 1   |
-| `Moss/`            | 2   |
-| `qwen2.1/`         | 2   |
-| `Qwen3-TTS/`       | 1   |
-| `Zimage/`          | 2   |
+| 分类 | 文件 |
+| --- | --- |
+| `A1111（SD webui）/` | `A1111_smZNodes.json` |
+| `Krea2/` | `Krea2-v5.json` |
+| `llama/` | `批量反推（Qwen4）.json`、`提示词帮助（Qwen4）.json` |
+| `MiniMaxH3/` | `MiniMaxH3_PtoV_v3.1.json` |
+| `Moss/` | `Moss-v3.json` |
+| `qwen2.1/` | `qwen2.1生图-v2.json`、`qwen2.1图像编辑.json` |
+| `Qwen3-TTS/` | `Qwen3-TTS完整工作流（三合一）.json` |
+| `Zimage/` | `Zimage_v2.0.json` |
 
-共 14 个 `.7z` 压缩包，每个里面一个 JSON。先解压，再把 JSON 拖进 ComfyUI 画布使用；ComfyUI 不会直接加载 `.7z`。
+共 10 个 JSON，直接把文件拖进 ComfyUI 画布即可，也可以放进 `user/default/workflows/` 后在侧栏打开；不需要解压。
 
-```bash
-7z x Krea2-v4.7z
-```
-
-示例里的模型名和路径只作演示；如果工作流需要本机模型目录，请改成自己的路径后再运行。
+示例里的模型名和路径只作演示：LoRA / UNET 名称已统一替换成 `example_*` 占位，请按本机模型库改成实际文件名后再运行。
 
 ## 依赖
 

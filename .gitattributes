@@ -5,3 +5,4 @@
 *.jpg binary
 *.webp binary
 *.csv -text
+*.json text eol=lf
