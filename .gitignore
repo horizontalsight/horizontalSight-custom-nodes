@@ -35,3 +35,7 @@ desktop.ini
 *~
 *.orig
 *.rej
+
+# 本机命令备忘与手工备份（UTF-8，勿用 PS 5.1 的 Add-Content 追加中文）
+civitai_db/*.txt
+*.bak-*
