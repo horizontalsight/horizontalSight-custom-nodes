@@ -20,6 +20,19 @@ const INJECT_STATUS = {
   error: ["失败", "error"],
 };
 
+const WORKFLOW_STATUS = {
+  ok: ["完成", "ok"],
+  skip: ["跳过", "ignored"],
+  error: ["失败", "error"],
+};
+
+const VIDEO_STATUS = {
+  ok: ["完成", "ok"],
+  skip: ["跳过", "ignored"],
+  error: ["失败", "error"],
+  cancelled: ["已取消", "ignored"],
+};
+
 const S = {
   rows: [],
   stats: {},
@@ -36,6 +49,7 @@ const S = {
   polling: false,
   editKey: null,
   lastInject: null,
+  lastVideo: null,
   pathInitialized: false,
   pathCleared: false,
   lastModelsRoot: "",
@@ -330,6 +344,13 @@ async function pollJob() {
         await loadAll();
         if (data.job.action === "inject" && data.job.result) {
           renderInjectResult(data.job.result);
+        }
+        if (["workflow_strip", "workflow_swap"].includes(data.job.action)
+            && data.job.result) {
+          renderWorkflowResult(data.job.result);
+        }
+        if (data.job.action === "video_to_png" && data.job.result) {
+          renderVideoResult(data.job.result);
         }
         if (data.job.state === "error") toast(data.job.message || "任务失败", true);
         else if (data.job.state === "cancelled") toast("任务已取消");
@@ -692,19 +713,149 @@ function renderInjectResult(result) {
 }
 
 // ---------------------------------------------------------------------------
+// 工作流整备
+// ---------------------------------------------------------------------------
+async function startWorkflowStrip() {
+  const input = $("#wf-strip-input").value.trim();
+  if (!input) {
+    toast("请先填写要清洗的图片或目录", true);
+    return;
+  }
+  await startJob("workflow_strip", {
+    input,
+    output: $("#wf-strip-output").value.trim(),
+    in_place: $("#wf-strip-inplace").checked,
+    overwrite: $("#wf-strip-overwrite").checked || $("#wf-strip-inplace").checked,
+    recursive: $("#wf-strip-recursive").checked,
+  });
+}
+
+async function startWorkflowSwap() {
+  const source = $("#wf-swap-source").value.trim();
+  const target = $("#wf-swap-target").value.trim();
+  if (!source || !target) {
+    toast("请填写源图和目标图", true);
+    return;
+  }
+  if (source === target) {
+    toast("源图和目标图不能相同", true);
+    return;
+  }
+  await startJob("workflow_swap", {
+    source,
+    target,
+    output: $("#wf-swap-output").value.trim(),
+    in_place: $("#wf-swap-inplace").checked,
+    overwrite: $("#wf-swap-overwrite").checked || $("#wf-swap-inplace").checked,
+  });
+}
+
+function renderWorkflowResult(result) {
+  const rows = result.results || [];
+  const summary = [
+    `总计 ${result.total ?? rows.length}`,
+    `完成 ${result.ok ?? 0}`,
+    `跳过 ${result.skipped ?? 0}`,
+    `失败 ${result.errors ?? 0}`,
+  ].join(" · ");
+  const label = result.kind === "swap" ? "工作流调换" : "工作流清洗";
+  $("#wf-summary").textContent = `${label} · ${summary}`;
+  $("#wf-rows").innerHTML = rows.map((item) => {
+    const st = WORKFLOW_STATUS[item.status] || [item.status, ""];
+    const delta = (item.size_before && item.size_after)
+      ? `${item.size_after - item.size_before >= 0 ? "+" : ""}${item.size_after - item.size_before} B`
+      : "—";
+    const title = item.source ? `源图：${item.source}\n目标：${item.file}` : item.file;
+    return `<tr>
+      <td><span class="ellipsis" title="${esc(title)}">${esc(item.file)}</span></td>
+      <td><span class="ellipsis" title="${esc(item.output || "")}">${esc(item.output || "—")}</span></td>
+      <td><span class="status ${st[1]}">${esc(st[0])}</span></td>
+      <td class="mono">${esc(delta)}</td>
+      <td><span class="ellipsis" title="${esc(item.reason || "")}">${esc(item.reason || "")}</span></td>
+    </tr>`;
+  }).join("") || `<tr><td colspan="5" class="hint">没有结果</td></tr>`;
+}
+
+// ---------------------------------------------------------------------------
+// 视频转 PNG
+// ---------------------------------------------------------------------------
+function videoMode() {
+  const el = document.querySelector('input[name="vid-mode"]:checked');
+  return el ? el.value : "copy";
+}
+
+async function startVideoConvert(dryRun) {
+  const input = $("#vid-input").value.trim();
+  if (!input) {
+    toast("请先填写视频文件或目录", true);
+    return;
+  }
+  const params = {
+    input,
+    output: $("#vid-output").value.trim(),
+    mode: videoMode(),
+    frame_seconds: Number($("#vid-seconds").value) || 0,
+    max_edge: Number($("#vid-max-edge").value) || 0,
+    overwrite: $("#vid-overwrite").checked,
+    dry_run: dryRun,
+  };
+  S.lastVideo = params;
+  await startJob("video_to_png", params);
+}
+
+function renderVideoResult(result) {
+  const rows = result.results || [];
+  const modeLabel = { none: "只转换", inplace: "就地注入", copy: "另存注入版" };
+  const summary = [
+    modeLabel[result.mode] || result.mode || "",
+    `总计 ${result.total ?? rows.length}`,
+    `完成 ${result.ok ?? 0}`,
+    `跳过 ${result.skipped ?? 0}`,
+    `失败 ${result.errors ?? 0}`,
+  ].filter(Boolean).join(" · ");
+  const dry = Boolean(result.dry_run ?? (S.lastVideo && S.lastVideo.dry_run));
+  $("#vid-summary").textContent =
+    `${dry ? "预览（未写文件）" : "执行（已写输出）"} · ${summary}`;
+  $("#vid-rows").innerHTML = rows.map((item) => {
+    const st = VIDEO_STATUS[item.status] || [item.status, ""];
+    const outs = (item.outputs && item.outputs.length)
+      ? item.outputs : [item.output || "—"];
+    const names = outs.map((path) => String(path).split(/[\\/]/).pop());
+    const reason = item.reason || (item.unresolved && item.unresolved.length
+      ? item.unresolved.map((u) => `${u[0]} → ${u[1]}`).join("；") : "");
+    return `<tr>
+      <td><span class="ellipsis" title="${esc(item.file)}">${esc(item.file)}</span></td>
+      <td><span class="ellipsis" title="${esc(outs.join("\n"))}">${esc(names.join(" + "))}</span></td>
+      <td><span class="status ${st[1]}">${esc(st[0])}</span></td>
+      <td>${item.workflow_nodes ?? 0}</td>
+      <td>${item.width ? `${item.width}×${item.height}` : "—"}</td>
+      <td>${(item.airs || []).length}</td>
+      <td><span class="ellipsis" title="${esc(reason)}">${esc(reason)}</span></td>
+    </tr>`;
+  }).join("") || `<tr><td colspan="7" class="hint">没有结果</td></tr>`;
+}
+
+// ---------------------------------------------------------------------------
 // 目录选择
 // ---------------------------------------------------------------------------
-async function openBrowse(inputId) {
+async function openBrowse(inputId, accept = "dir") {
   const input = document.getElementById(inputId);
   let current = (input && input.value.trim()) || "";
+  if (/\.(png|jpe?g|webp|mp4|webm|mkv|mov|m4v|avi)$/i.test(current)) {
+    current = current.replace(/[\\/][^\\/]+$/, "");
+  }
   const render = async (path) => {
-    const data = await api("browse?path=" + enc(path));
+    const query = accept === "dir" ? "" : `&files=1&accept=${encodeURIComponent(accept)}`;
+    const data = await api("browse?path=" + enc(path) + query);
     const dirs = data.dirs || [];
+    const images = data.files || [];
+    const icon = accept === "video" ? "🎬" : "🖼";
     const html = `
-      <h3>选择目录</h3>
+      <h3>选择${accept === "dir" ? "目录" : "文件或目录"}</h3>
       <div class="mono hint">${esc(data.path)}</div>
       <div class="dir-list">
         ${data.parent ? `<button data-go="${esc(data.parent)}">⬆ 上一级</button>` : ""}
+        ${images.map((name) => `<button data-file="${esc(name)}">${icon} ${esc(name)}</button>`).join("")}
         ${dirs.map((name) => {
           const next = data.path.replace(/[\\/]+$/, "") +
             (data.path.includes("\\") ? "\\" : "/") + name;
@@ -718,6 +869,15 @@ async function openBrowse(inputId) {
     const modal = openModal(html);
     modal.querySelectorAll("[data-go]").forEach((button) => {
       button.addEventListener("click", () => render(button.dataset.go));
+    });
+    modal.querySelectorAll("[data-file]").forEach((button) => {
+      button.addEventListener("click", () => {
+        if (input) {
+          input.value = joinPath(data.path, button.dataset.file);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        closeModal();
+      });
     });
     modal.querySelector("[data-pick]").addEventListener("click", () => {
       if (input) {
@@ -912,14 +1072,21 @@ function bind() {
   $$("nav.tabs button").forEach((button) => {
     button.addEventListener("click", () => {
       $$("nav.tabs button").forEach((b) => b.classList.toggle("active", b === button));
-      for (const tab of ["models", "inject", "settings"]) {
-        const section = document.getElementById("tab-" + tab);
-        if (section) section.hidden = tab !== button.dataset.tab;
+      for (const section of $$("main > section")) {
+        section.hidden = section.id !== "tab-" + button.dataset.tab;
       }
     });
   });
   if (location.hash === "#inject") {
     const button = $('nav.tabs button[data-tab="inject"]');
+    if (button) button.click();
+  }
+  if (location.hash === "#workflow") {
+    const button = $('nav.tabs button[data-tab="workflow"]');
+    if (button) button.click();
+  }
+  if (location.hash === "#video") {
+    const button = $('nav.tabs button[data-tab="video"]');
     if (button) button.click();
   }
 
@@ -1052,8 +1219,14 @@ function bind() {
 
   $("#inj-preview").addEventListener("click", () => startInject(true));
   $("#inj-run").addEventListener("click", () => startInject(false));
+  $("#vid-preview").addEventListener("click", () => startVideoConvert(true));
+  $("#vid-run").addEventListener("click", () => startVideoConvert(false));
+  $("#wf-strip-run").addEventListener("click", startWorkflowStrip);
+  $("#wf-swap-run").addEventListener("click", startWorkflowSwap);
   $$("[data-browse]").forEach((button) => {
-    button.addEventListener("click", () => openBrowse(button.dataset.browse));
+    button.addEventListener("click", () => openBrowse(
+      button.dataset.browse,
+      button.dataset.files === "1" ? (button.dataset.accept || "png") : "dir"));
   });
 
   $("#btn-save-config").addEventListener("click", saveConfig);

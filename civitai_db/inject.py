@@ -524,6 +524,17 @@ def _resolve_resources(resources, index, db, hash_cache, kinds=DEFAULT_KINDS,
 def _process_one(path, out_path, index, db, hash_cache, opts):
     with open(path, "rb") as f:
         original = f.read()
+    opts = dict(opts)
+    opts.setdefault("write", True)
+    return process_png_bytes(original, out_path, index, db, hash_cache, opts)
+
+
+def process_png_bytes(original, out_path, index, db, hash_cache, opts):
+    """对内存里的 PNG 字节做注入，供视频转 PNG 复用。
+
+    ``opts["write"]`` 为 False 时只返回结果与 ``data``（不落盘），调用方自己
+    决定写不写、写到哪里。
+    """
     chunks = parse_png(original)
     texts = collect_text(chunks)
 
@@ -615,15 +626,19 @@ def _process_one(path, out_path, index, db, hash_cache, opts):
     if report_text is not None:
         assert json.loads(checked_text["prompt"][1]) == prompt_obj
 
+    result = {"status": "ok", "airs": airs, "resolved": resolved,
+              "unresolved": unresolved,
+              "dropped": [d["name"] for d in dropped],
+              "prompt_fix": prompt_fix, "prompt_changed": prompt_changed,
+              "size_before": len(original), "size_after": len(new_bytes)}
+    if not opts.get("write", True):
+        result["data"] = new_bytes
+        return result
+
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "wb") as f:
         f.write(new_bytes)
-
-    return {"status": "ok", "airs": airs, "resolved": resolved,
-            "unresolved": unresolved,
-            "dropped": [d["name"] for d in dropped],
-            "prompt_fix": prompt_fix, "prompt_changed": prompt_changed,
-            "size_before": len(original), "size_after": len(new_bytes)}
+    return result
 
 
 def _find_pngs(input_dir, output_dir):

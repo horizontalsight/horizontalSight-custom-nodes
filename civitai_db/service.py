@@ -17,10 +17,12 @@ import traceback
 from collections import deque
 
 try:
-    from . import core, inject
+    from . import core, inject, video_tools, workflow_tools
 except ImportError:  # 允许在包外单独 import（单元测试）
     import core
     import inject
+    import video_tools
+    import workflow_tools
 
 MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_DIR = os.path.join(MODULE_DIR, "_local_config_ignore")
@@ -79,6 +81,13 @@ DEFAULT_CONFIG = {
         "fix_prompt": True,
         "fix_values": True,
         "allow_api": False,
+        "output_subdir": "add_data",
+    },
+    "video_to_png": {
+        "mode": "copy",
+        "frame_seconds": 0.0,
+        "max_edge": 0,
+        "overwrite": False,
         "output_subdir": "add_data",
     },
     "hash_cache": "hash_cache.json",
@@ -489,6 +498,12 @@ class CivitaiService:
     def execute(self, action, params=None, log=None, progress=None, cancel=None):
         params = params or {}
         log = log or self.log
+        if action == "workflow_strip":
+            return self._workflow_strip(params, log, progress, cancel)
+        if action == "workflow_swap":
+            return self._workflow_swap(params, log, progress, cancel)
+        if action == "video_to_png":
+            return self._video_to_png(params, log, progress, cancel)
         self.database.reload()
         if self.database.corrupt:
             raise core.DBError("数据库损坏：{}".format(self.database.error))
@@ -590,6 +605,96 @@ class CivitaiService:
             fix_prompt=bool(params.get("fix_prompt", defaults.get("fix_prompt", True))),
             fix_values=bool(params.get("fix_values", defaults.get("fix_values", True))),
             cancel=cancel, progress=progress, log=log,
+        )
+
+    def _video_to_png(self, params, log, progress, cancel):
+        input_path = (params.get("input") or "").strip()
+        if not input_path:
+            raise RuntimeError("请填写视频文件或目录")
+        if not os.path.exists(input_path):
+            raise RuntimeError("输入不存在：{}".format(input_path))
+        defaults = self.config.get("video_to_png") or {}
+        mode = str(params.get("mode") or defaults.get("mode") or "copy").strip().lower()
+        if mode not in video_tools.MODES:
+            raise RuntimeError("未知的转换后处理：{}".format(mode))
+        output_dir = (params.get("output") or "").strip() or None
+        if not output_dir:
+            base = (input_path if os.path.isdir(input_path)
+                    else os.path.dirname(input_path))
+            output_dir = os.path.join(
+                base, defaults.get("output_subdir") or "add_data")
+
+        inject_opts = None
+        index = db = hash_cache = None
+        if mode != "none":
+            self.database.reload()
+            if self.database.corrupt:
+                raise core.DBError("数据库损坏：{}".format(self.database.error))
+            with self.database.lock:
+                db = copy.deepcopy(self.database.db)
+            index = self.model_index()
+            hash_cache = self.hash_cache()
+            inject_defaults = self.config.get("inject") or {}
+            inject_opts = {
+                "kinds": (params.get("kinds")
+                          or inject_defaults.get("kinds") or "model,lora"),
+                "include_disabled": bool(params.get(
+                    "include_disabled",
+                    inject_defaults.get("include_disabled", False))),
+                "allow_api": bool(params.get(
+                    "allow_api", inject_defaults.get("allow_api", False))),
+                "fix_prompt": bool(params.get(
+                    "fix_prompt", inject_defaults.get("fix_prompt", True))),
+                "fix_values": bool(params.get(
+                    "fix_values", inject_defaults.get("fix_values", True))),
+                "api_base": self.config.get("api_base"),
+                "timeout": int(self.config.get("request_timeout") or 20),
+                "retries": int(self.config.get("query_retries") or 3),
+            }
+
+        try:
+            return video_tools.convert_videos(
+                input_path, output_dir=output_dir, mode=mode,
+                frame_seconds=float(params.get("frame_seconds",
+                                               defaults.get("frame_seconds", 0.0)) or 0.0),
+                max_edge=int(params.get("max_edge",
+                                        defaults.get("max_edge", 0)) or 0),
+                overwrite=bool(params.get("overwrite",
+                                          defaults.get("overwrite", False))),
+                dry_run=bool(params.get("dry_run", True)),
+                suffix=(params.get("suffix")
+                        or (self.config.get("inject") or {}).get("suffix", "_comfy")),
+                model_index=index, db=db, hash_cache=hash_cache,
+                inject_opts=inject_opts,
+                cancel=cancel, progress=progress, log=log,
+            )
+        finally:
+            if hash_cache is not None:
+                hash_cache.save()
+
+    def _workflow_strip(self, params, log, progress, cancel):
+        input_path = (params.get("input") or "").strip()
+        if not input_path:
+            raise RuntimeError("请填写输入图片或目录")
+        return workflow_tools.strip_images(
+            input_path,
+            output=(params.get("output") or "").strip(),
+            in_place=bool(params.get("in_place")),
+            overwrite=bool(params.get("overwrite")),
+            recursive=bool(params.get("recursive", True)),
+            cancel=cancel, progress=progress, log=log,
+        )
+
+    def _workflow_swap(self, params, log, progress, cancel):
+        source = (params.get("source") or "").strip()
+        target = (params.get("target") or "").strip()
+        if not source or not target:
+            raise RuntimeError("请填写源图和目标图")
+        return workflow_tools.swap_workflow(
+            source, target,
+            output=(params.get("output") or "").strip(),
+            in_place=bool(params.get("in_place")),
+            overwrite=bool(params.get("overwrite")),
         )
 
     # ------------------------------------------------------------------

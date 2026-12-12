@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Civitai 数据库</title>
-  <link rel="stylesheet" href="static/style.css">
+  <link rel="stylesheet" href="static/style.css?v=20261115-2">
 </head>
 <body>
   <header class="top">
@@ -27,6 +27,8 @@
   <nav class="tabs">
     <button class="active" data-tab="models">模型库</button>
     <button data-tab="inject">PNG 注入</button>
+    <button data-tab="video">视频转 PNG</button>
+    <button data-tab="workflow">工作流整备</button>
     <button data-tab="settings">设置</button>
   </nav>
 
@@ -152,6 +154,141 @@
       </div>
     </section>
 
+    <section id="tab-video" hidden>
+      <div class="section-title">
+        <h2>视频工作流转图片</h2>
+        <span class="hint">把视频容器里内嵌的 workflow / prompt 取出来，配视频首帧写成 PNG；需要 AIR 时复用「PNG 注入」那套逻辑。</span>
+      </div>
+      <div class="card">
+        <div class="grid2">
+          <label class="field"><span>输入视频或目录</span>
+            <div style="display:flex;gap:6px">
+              <input id="vid-input" type="text" placeholder="mp4 / webm / mkv，目录会递归扫描">
+              <button data-browse="vid-input" data-accept="video" data-files="1">浏览</button>
+            </div>
+          </label>
+          <label class="field"><span>输出目录（留空 = 输入旁 add_data）</span>
+            <div style="display:flex;gap:6px">
+              <input id="vid-output" type="text" placeholder="留空自动生成">
+              <button data-browse="vid-output">浏览</button>
+            </div>
+          </label>
+          <label class="field"><span>取帧时间（秒，0 = 首帧）</span>
+            <input id="vid-seconds" type="number" min="0" step="0.1" value="0">
+          </label>
+          <label class="field"><span>最大边长（0 = 保持原尺寸）</span>
+            <input id="vid-max-edge" type="number" min="0" step="64" value="0">
+          </label>
+        </div>
+        <div class="section-title" style="margin-top:14px">
+          <h2>转换后处理</h2>
+          <span class="hint">注入参数沿用「设置 / PNG 注入」里的 kinds、联网兜底和提示词修复。</span>
+        </div>
+        <div class="checkrow" style="flex-direction:column;align-items:flex-start;gap:6px">
+          <label><input type="radio" name="vid-mode" value="none"> 只转换，不注入（生成 1 张 PNG）</label>
+          <label><input type="radio" name="vid-mode" value="inplace"> 转换后就地注入（生成 1 张 PNG，带 AIR）</label>
+          <label><input type="radio" name="vid-mode" value="copy" checked> 转换并另存注入版（生成 2 张：保真 + _comfy）</label>
+        </div>
+        <div class="checkrow" style="margin-top:8px">
+          <label><input id="vid-overwrite" type="checkbox"> 覆盖已有输出</label>
+          <span class="hint">输出同名时默认跳过（很多视频旁边已经有 VHS 生成的首帧 PNG）。</span>
+        </div>
+        <div class="actions">
+          <button id="vid-preview" class="primary">预览（不写文件）</button>
+          <button id="vid-run">执行（写文件）</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="section-title"><h2>结果</h2><span class="hint" id="vid-summary"></span></div>
+        <div class="table-wrap" style="max-height:420px">
+          <table>
+            <thead><tr><th>视频</th><th>输出</th><th>状态</th><th>节点</th><th>尺寸</th><th>AIR</th><th>说明</th></tr></thead>
+            <tbody id="vid-rows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-workflow" hidden>
+      <div class="section-title">
+        <h2>工作流整备</h2>
+        <span class="hint">清洗 PNG 内嵌元数据，或把一张图的 prompt + workflow 成对写入另一张图。只处理 PNG。</span>
+      </div>
+
+      <div class="card">
+        <div class="section-title">
+          <h2>工作流清洗</h2>
+          <span class="hint">删除 tEXt / zTXt / iTXt / eXIf 块，IDAT 像素块逐字节保留。</span>
+        </div>
+        <div class="grid2">
+          <label class="field"><span>输入图片或目录</span>
+            <div style="display:flex;gap:6px">
+              <input id="wf-strip-input" type="text" placeholder="PNG 文件，或包含 PNG 的目录">
+              <button data-browse="wf-strip-input" data-files="1">浏览</button>
+            </div>
+          </label>
+          <label class="field"><span>输出图片或目录（留空 = 旁边生成 _clean）</span>
+            <div style="display:flex;gap:6px">
+              <input id="wf-strip-output" type="text" placeholder="留空：图片旁 _clean.png；目录旁 _clean/">
+              <button data-browse="wf-strip-output">浏览</button>
+            </div>
+          </label>
+        </div>
+        <div class="checkrow" style="margin-top:10px">
+          <label><input id="wf-strip-inplace" type="checkbox"> 原地覆盖输入图</label>
+          <label><input id="wf-strip-overwrite" type="checkbox"> 覆盖已有输出</label>
+          <label><input id="wf-strip-recursive" type="checkbox" checked> 递归子目录</label>
+        </div>
+        <div class="actions">
+          <button id="wf-strip-run" class="primary">开始清洗</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">
+          <h2>工作流调换</h2>
+          <span class="hint">从源图取 prompt + workflow，写入目标图；目标图像素不动。两个块成对复制，避免 ComfyUI / Civitai 读到矛盾数据。</span>
+        </div>
+        <div class="grid2">
+          <label class="field"><span>源图（提取 workflow）</span>
+            <div style="display:flex;gap:6px">
+              <input id="wf-swap-source" type="text" placeholder="带 workflow 的 PNG">
+              <button data-browse="wf-swap-source" data-files="1">浏览</button>
+            </div>
+          </label>
+          <label class="field"><span>目标图（被写入的 PNG）</span>
+            <div style="display:flex;gap:6px">
+              <input id="wf-swap-target" type="text" placeholder="保留像素、替换元数据的 PNG">
+              <button data-browse="wf-swap-target" data-files="1">浏览</button>
+            </div>
+          </label>
+          <label class="field"><span>输出图片（留空 = 目标图旁 _workflow.png）</span>
+            <div style="display:flex;gap:6px">
+              <input id="wf-swap-output" type="text" placeholder="留空自动生成新文件">
+              <button data-browse="wf-swap-output">浏览</button>
+            </div>
+          </label>
+        </div>
+        <div class="checkrow" style="margin-top:10px">
+          <label><input id="wf-swap-inplace" type="checkbox"> 原地覆盖目标图</label>
+          <label><input id="wf-swap-overwrite" type="checkbox"> 覆盖已有输出</label>
+        </div>
+        <div class="actions">
+          <button id="wf-swap-run" class="primary">开始调换</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title"><h2>结果</h2><span class="hint" id="wf-summary"></span></div>
+        <div class="table-wrap" style="max-height:420px">
+          <table>
+            <thead><tr><th>文件</th><th>输出</th><th>状态</th><th>体积变化</th><th>说明</th></tr></thead>
+            <tbody id="wf-rows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <section id="tab-settings" hidden>
       <div class="section-title">
         <h2>设置</h2>
@@ -218,6 +355,6 @@
   <div id="modal-root"></div>
   <div class="toast" id="toast" hidden></div>
 
-  <script type="module" src="static/app.mjs"></script>
+  <script type="module" src="static/app.mjs?v=20261115-2"></script>
 </body>
 </html>

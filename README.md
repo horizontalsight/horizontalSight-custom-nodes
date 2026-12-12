@@ -123,10 +123,11 @@ http://127.0.0.1:8188/db/
 
 端口以实际 ComfyUI 启动参数为准。旧的 `/civitai-db/` 会 308 跳转到 `/db/`。
 
-面板有三个页签：
+面板有四个页签：
 
 - **模型库**：按类型、baseModel、状态、关键词、模型目录筛选；支持排序、右键菜单、编辑、删除、批量操作和体检。
 - **PNG 注入**：选择输入/输出目录、后缀、kinds；预览只报告，执行才写文件。已有输出默认跳过，勾选「覆盖已有输出」才重做。
+- **工作流整备**：清洗 PNG 内嵌的文本/EXIF 元数据（保留像素），或从源图提取 `prompt` + `workflow` 成对写入目标图；支持单文件、目录和原地覆盖。
 - **设置**：数据库路径、ComfyUI 根目录、API 地址、超时/重试/间隔、扫描类别/后缀、哈希缓存、备份。
 
 首次使用建议按这个顺序：
@@ -188,9 +189,10 @@ horizontalSight-custom-nodes/
 │   ├── prompt_clean.py      PromptClean
 │   ├── prompt_encode.py     PromptCleanEncode
 │   └── web/                 节点内文本预览 + civitai_db_launcher.js
-├── civitai_db/              Civitai 数据库、面板、PNG 注入
+├── civitai_db/              Civitai 数据库、面板、PNG 注入、工作流整备
 │   ├── core.py              数据库/扫描/哈希/查询
 │   ├── inject.py            PNG 注入 + 提示词修复
+│   ├── workflow_tools.py    PNG 清洗 + prompt/workflow 调换
 │   ├── service.py           配置/任务/锁/缓存
 │   ├── api.py               /db/ 路由
 │   ├── nodes.py             5 个节点

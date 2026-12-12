@@ -61,6 +61,20 @@ try:
     chat_handlers += ["Qwen3.5", "Qwen3.5-Thinking", "Qwen3.6", "Qwen3.6-Thinking"]
 except:
     Qwen35ChatHandler = None
+
+try:
+    # Qwen4-35B-A3B（qwen4exp）：0.4.10 没有单独的 Qwen4 handler，
+    # 用“按模型自带 chat template 渲染”的 GenericMTMDChatHandler。
+    from functools import partial as _partial
+    from llama_cpp.llama_chat_format import GenericMTMDChatHandler as _GenericMTMD
+    Qwen4ChatHandler = _partial(
+        _GenericMTMD,
+        chat_format=None,
+        extra_template_arguments={"enable_thinking": False, "reasoning_effort": "off"},
+    )
+    chat_handlers += ["Qwen4", "Qwen4-Qwen3.5模板"]
+except:
+    Qwen4ChatHandler = None
     
 try:
     from llama_cpp.llama_chat_format import (GLM46VChatHandler, LFM2VLChatHandler, GLM41VChatHandler)
@@ -162,6 +176,10 @@ class LLAMA_CPP_STORAGE:
             match chat_handler:
                 case "Qwen3.5"|"Qwen3.5-Thinking"|"Qwen3.6"|"Qwen3.6-Thinking":
                     return Qwen35ChatHandler
+                case "Qwen4":
+                    return Qwen4ChatHandler
+                case "Qwen4-Qwen3.5模板":
+                    return Qwen35ChatHandler
                 case "Qwen3-VL"|"Qwen3-VL-Thinking":
                     return Qwen3VLChatHandler
                 case "Qwen3-ASR":
@@ -240,12 +258,14 @@ class LLAMA_CPP_STORAGE:
             print(f"[llama-cpp_vlm] Loading clip:  {mmproj}")
             
             think_mode = "Thinking" in chat_handler
-            kwargs = {"clip_model_path": mmproj_path, "verbose": False}
+            # Qwen4 走 GenericMTMD：它的 mmproj_path 是必需位置参数，不接受 clip_model_path 别名
+            _mmproj_key = "mmproj_path" if chat_handler == "Qwen4" else "clip_model_path"
+            kwargs = {_mmproj_key: mmproj_path, "verbose": False}
             if chat_handler in ["Qwen3-VL", "Qwen3-VL-Thinking"]:
                 kwargs["force_reasoning"] = think_mode
                 kwargs["image_max_tokens"] = image_max_tokens
                 kwargs["image_min_tokens"] = image_min_tokens
-            elif chat_handler in ["MiniCPM-v4.5", "GLM-4.6V", "Qwen3.5"]:
+            elif chat_handler in ["MiniCPM-v4.5", "GLM-4.6V", "Qwen3.5", "Qwen4-Qwen3.5模板"]:
                 kwargs["enable_thinking"] = think_mode
 
             if _MTMD:

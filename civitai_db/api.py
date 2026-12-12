@@ -12,10 +12,11 @@ import subprocess
 import threading
 
 try:
-    from . import core
+    from . import core, video_tools
     from . import service as service_mod
 except ImportError:  # 允许在包外单独 import（单元测试）
     import core
+    import video_tools
     import service as service_mod
 
 try:
@@ -177,7 +178,7 @@ def register():
         params = body.get("params") or {}
         allowed = {"scan", "verify", "hash_inc", "hash_full", "query_new",
                    "query_not_found", "query_failed", "query_selected",
-                   "inject"}
+                   "inject", "workflow_strip", "workflow_swap", "video_to_png"}
         if action not in allowed:
             return _error("未知动作：{}".format(action))
         try:
@@ -265,11 +266,20 @@ def register():
         except OSError as exc:
             return _error(exc)
         dirs = [n for n in names if os.path.isdir(os.path.join(path, n))]
+        files = []
+        if request.query.get("files") in ("1", "true", "yes"):
+            accept = (request.query.get("accept") or "png").lower()
+            exts = video_tools.VIDEO_EXTS if accept == "video" else (".png",)
+            files = [
+                n for n in names
+                if os.path.isfile(os.path.join(path, n))
+                and n.lower().endswith(exts)
+            ]
         parent = os.path.dirname(path)
         return web.json_response({
             "ok": True, "path": path,
             "parent": parent if parent and parent != path else "",
-            "dirs": dirs,
+            "dirs": dirs, "files": files,
         })
 
     @routes.post("/db/reveal")
