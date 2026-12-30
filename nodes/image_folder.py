@@ -51,15 +51,36 @@ def embed_prompt_in_workflow(workflow, prompt_text, node_id):
     return wf
 
 
+class BatchDirectory(str):
+    """Keep the STRING socket compatible while carrying a per-run file snapshot."""
+
+
+def snapshot(directory):
+    entries = []
+    for name in list_folder_images(directory):
+        path = os.path.join(directory, name)
+        if os.path.isfile(path):
+            info = os.stat(path)
+            entries.append((name, info.st_size, info.st_mtime_ns))
+    return tuple(entries)
+
+
+def verify_source(directory, entry):
+    name, size, modified = entry
+    info = os.stat(os.path.join(directory, name))
+    if (info.st_size, info.st_mtime_ns) != (size, modified):
+        raise ValueError(f"原图已改变，请重新加载批次：{name}")
+
+
 def split_prompts(text, count):
-    """Split the instruct node's joined output back into one prompt per image."""
-    parts = [p.strip() for p in re.split(r"={3,}\s*Image\s+\d+\s*={3,}", text)]
-    parts = [p for p in parts if p]
-    if len(parts) == count:
-        return parts
-    if count == 1:
+    """Only recognize complete header lines from the llama.cpp batch node."""
+    parts = re.split(r"(?m)^[ \t]*={3,}[ \t]*Image[ \t]+(\d+)[ \t]*={3,}[ \t]*\r?$", text)
+    if len(parts) == 1 and count == 1:
         return [text.strip()]
-    return parts
+    indices = [int(i) for i in parts[1::2]]
+    if parts[0].strip() or indices != list(range(1, count + 1)):
+        raise ValueError(f"需要按顺序编号的 {count} 条反推结果，收到的编号为 {indices}。请检查逐图反推设置。")
+    return [part.strip() for part in parts[2::2]]
 
 
 class LoadImagesFromFolder:
@@ -83,15 +104,20 @@ class LoadImagesFromFolder:
     CATEGORY = "image/io"
     DESCRIPTION = "Loads every image in a folder as one batch and passes the folder path through."
 
+    @classmethod
+    def IS_CHANGED(cls, directory, max_size):
+        return snapshot(directory) if directory else float("nan")
+
     def load(self, directory, max_size):
         if not os.path.isdir(directory):
             raise ValueError("directory does not exist: %s" % directory)
-        names = list_folder_images(directory)
-        if not names:
+        directory = BatchDirectory(directory)
+        directory.entries = snapshot(directory)
+        if not directory.entries:
             raise ValueError("no images found in %s" % directory)
 
         frames = []
-        for name in names:
+        for name, _, _ in directory.entries:
             with Image.open(os.path.join(directory, name)) as im:
                 im = ImageOps.exif_transpose(im).convert("RGB")
                 w, h = im.size
@@ -108,7 +134,7 @@ class LoadImagesFromFolder:
             top = (height - f.shape[0]) // 2
             left = (width - f.shape[1]) // 2
             batch[i, top:top + f.shape[0], left:left + f.shape[1]] = f
-        return (torch.from_numpy(batch), directory, len(names))
+        return (torch.from_numpy(batch), directory, len(directory.entries))
 
 
 class SaveImagesWithPrompt:
@@ -151,8 +177,13 @@ class SaveImagesWithPrompt:
              prompt=None, extra_pnginfo=None):
         if not os.path.isdir(directory):
             raise ValueError("directory does not exist: %s" % directory)
-        names = list_folder_images(directory)
-        texts = split_prompts(prompts, len(names))
+        # Plain strings from third-party nodes have no loader snapshot.
+        entries = getattr(directory, "entries", None)
+        if entries is None:
+            entries = snapshot(directory)
+        texts = split_prompts(prompts, len(entries))
+        for entry in entries:
+            verify_source(directory, entry)
 
         folder = resolve_time_tokens(output_path)
         if not os.path.isabs(folder):
@@ -162,8 +193,8 @@ class SaveImagesWithPrompt:
         counter = next_folder_number(folder, filename_delimiter)
 
         saved = []
-        for index, name in enumerate(names):
-            text = texts[index] if index < len(texts) else ""
+        for entry, text in zip(entries, texts):
+            name = entry[0]
 
             metadata = None
             if extension == "png" and embed_workflow:
@@ -183,6 +214,7 @@ class SaveImagesWithPrompt:
                     break
                 counter += 1
 
+            verify_source(directory, entry)
             with Image.open(os.path.join(directory, name)) as im:
                 img = ImageOps.exif_transpose(im).convert("RGB")
                 if extension == "png":

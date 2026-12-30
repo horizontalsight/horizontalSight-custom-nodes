@@ -7,7 +7,7 @@
     nodes/sequence_save.py    SequenceImageSave
     nodes/memory.py           ClearMemory
     text_tools/               文本处理子包：提示词清洗 PromptClean（去括号/权重）
-    llama_cpp/                上游 git 仓库（整包搬入，**未改动一个字节**，git pull 仍可用）
+    llama_cpp/                随本项目维护的 llama.cpp fork
     prestartup_script.py      启动期脚本（**必须留在包根**：ComfyUI 只扫描
                               custom_nodes/<包名>/prestartup_script.py 这一层）
 
@@ -73,7 +73,7 @@ _load("text_tools", ".text_tools")
 # Civitai 数据库面板 + PNG 注入
 _load("civitai_db", ".civitai_db.nodes")
 
-# 上游 git 仓库，整体搬入 llama_cpp/ 子目录
+# 随本项目维护的 llama.cpp fork
 _load("llama_cpp", ".llama_cpp")
 
 logging.info("[horizontalSight] 伞包已加载: %s | 节点总数 %d",

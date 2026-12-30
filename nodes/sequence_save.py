@@ -19,6 +19,16 @@ def next_folder_number(folder, delimiter):
     return max(numbers, default=0) + 1
 
 
+def preview_subfolder(folder, root):
+    try:
+        relative = os.path.relpath(folder, root)
+    except ValueError:  # Windows volumes differ
+        return None
+    if relative == os.pardir or relative.startswith(os.pardir + os.sep):
+        return None
+    return relative.replace(os.sep, "/")
+
+
 class SequenceImageSave:
     def __init__(self):
         self.output_dir = folder_paths.get_output_directory()
@@ -60,7 +70,7 @@ class SequenceImageSave:
 
         prefix = resolve_time_tokens(filename_prefix)
         counter = next_folder_number(folder, filename_delimiter)
-        subfolder = os.path.relpath(folder, self.output_dir).replace(os.sep, "/")
+        subfolder = preview_subfolder(folder, self.output_dir)
 
         metadata = None
         if extension == "png" and embed_workflow:
@@ -85,7 +95,8 @@ class SequenceImageSave:
             else:
                 img.save(os.path.join(folder, name), quality=quality)
 
-            results.append({"filename": name, "subfolder": subfolder, "type": self.type})
+            if subfolder is not None:
+                results.append({"filename": name, "subfolder": subfolder, "type": self.type})
             counter += 1
 
         return {"ui": {"images": results}, "result": (images,)}

@@ -49,6 +49,10 @@
 ComfyUI/custom_nodes/horizontalSight-custom-nodes/
 ```
 
+**升级提示**：插件默认保留 ComfyUI 的 pinned memory 设置。要延续旧版行为，可在启动参数中加入
+`--disable-pinned-memory`，或在启动 ComfyUI 的同一 PowerShell 窗口先运行
+`$env:HORIZONTALSIGHT_DISABLE_PINNED_MEMORY = "1"`。该设置影响整个进程。
+
 重启 ComfyUI。启动日志会打印一行确认，例如：
 
 ```
@@ -57,7 +61,7 @@ ComfyUI/custom_nodes/horizontalSight-custom-nodes/
 
 - `llama_cpp/` 需要 `llama-cpp-python`；
 - `text_tools/` 和其余本地节点使用 ComfyUI 自带的 Pillow / numpy / torch，不需要额外依赖；
-- `civitai_db/` 的后端只用 Python 标准库，不需要 Pillow 或额外依赖。
+- `civitai_db/` 的数据库和 PNG 工具使用标准库。视频转 PNG 需要当前解释器安装 PyAV 和 Pillow。
 
 ## 节点总览（24）
 
@@ -177,7 +181,7 @@ ComfyUI 根目录默认从插件安装位置推断（`civitai_db` → 向上找�
 ```
 horizontalSight-custom-nodes/
 ├── __init__.py              门面：汇总各子模块的 NODE_CLASS_MAPPINGS（含冲突保护）
-├── prestartup_script.py     启动期脚本：关掉 ComfyUI 0.30 的 pinned-memory 权重驻留
+├── prestartup_script.py     启动期脚本：可选禁用 pinned memory
 ├── LICENSE                  MIT
 ├── NOTICE                   许可证范围说明（llama_cpp/ 例外）
 ├── nodes/                   本地节点（每个文件独立可读）
@@ -192,6 +196,7 @@ horizontalSight-custom-nodes/
 ├── civitai_db/              Civitai 数据库、面板、PNG 注入、工作流整备
 │   ├── core.py              数据库/扫描/哈希/查询
 │   ├── inject.py            PNG 注入 + 提示词修复
+│   ├── video_tools.py       视频首帧和工作流提取
 │   ├── workflow_tools.py    PNG 清洗 + prompt/workflow 调换
 │   ├── service.py           配置/任务/锁/缓存
 │   ├── api.py               /db/ 路由
@@ -208,8 +213,7 @@ horizontalSight-custom-nodes/
 
 1. **`prestartup_script.py` 必须待在包根**
    `main.py` 只扫描 `custom_nodes/<包名>/prestartup_script.py` 这一层，放进子文件夹不会被执行。
-   它在 `model_management` 初始化前把 `args.disable_pinned_memory` 置为 `True`，等效于启动时加
-   `--disable-pinned-memory`，避免大模型权重以 pinned 副本同时在显存和内存里各驻留一份。
+   仅在环境变量 `HORIZONTALSIGHT_DISABLE_PINNED_MEMORY=1` 时主动禁用 pinned memory，并记录启动日志。
 
 2. **子模块之间没有重名，但门面仍有冲突保护**
    若出现同名节点，日志会报 `[horizontalSight] 节点类型名冲突: xxx`，保留先加载的那个，而不是静默覆盖。
@@ -218,6 +222,14 @@ horizontalSight-custom-nodes/
 3. **前端扩展目录只有一个**
    ComfyUI 只认包根模块上的 `WEB_DIRECTORY`，目前指向 `./text_tools/web`。
    `prompt_clean.js` 和 `civitai_db_launcher.js` 都放在这里，由同一个目录统一加载。
+
+## 批量反推与保存
+
+- 将读图节点的 `directory` 直接连到保存节点，可固定本批文件清单。中途新增文件留到下次处理。原图缺失、大小或修改时间改变时停止保存。经文本节点转换成普通路径后，只能在保存时扫描目录。
+- 多图请使用逐图反推。按独立行 `====== Image 1 ======` 连续编号，空结果保留空位。缺号、重复或乱序会在写入前报错。
+- 顺序保存支持跨盘绝对路径。ComfyUI 输出目录外的文件只保存到磁盘，不显示节点缩略图。
+
+在插件根目录使用装有 NumPy 和 Pillow 的 Python 执行 `python -m unittest discover -s tests` 运行回归测试。
 
 ## 新增节点
 
@@ -249,7 +261,7 @@ horizontalSight-custom-nodes/
 
 - ComfyUI 自带的 Pillow / numpy / torch；
 - `llama_cpp/` 额外需要 `llama-cpp-python`；
-- `civitai_db/` 不依赖 Pillow，也不依赖旧的 `civitai_batch_metadata` / `civitai_ckpt_inject` 项目。
+- `civitai_db/` 视频转 PNG 使用 PyAV 和 Pillow。无需安装旧的 `civitai_batch_metadata` / `civitai_ckpt_inject` 项目。
 
 ## 许可证
 
