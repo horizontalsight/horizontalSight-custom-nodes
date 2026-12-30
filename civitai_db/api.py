@@ -178,7 +178,7 @@ def register():
         params = body.get("params") or {}
         allowed = {"scan", "verify", "hash_inc", "hash_full", "query_new",
                    "query_not_found", "query_failed", "query_selected",
-                   "inject", "workflow_strip", "workflow_swap", "video_to_png"}
+                   "inject", "workflow_strip", "workflow_swap", "video_to_png", "assets"}
         if action not in allowed:
             return _error("未知动作：{}".format(action))
         try:

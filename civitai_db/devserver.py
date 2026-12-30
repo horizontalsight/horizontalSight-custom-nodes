@@ -51,7 +51,7 @@ UI_DIR = os.path.join(MODULE_DIR, "ui")
 ACTIONS = {
     "scan", "verify", "hash_inc", "hash_full", "query_new", "query_not_found",
     "query_failed", "query_selected", "inject", "workflow_strip",
-    "workflow_swap", "video_to_png",
+    "workflow_swap", "video_to_png", "assets",
 }
 
 CONTENT_TYPES = {

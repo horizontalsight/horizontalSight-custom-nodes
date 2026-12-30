@@ -17,8 +17,9 @@ import traceback
 from collections import deque
 
 try:
-    from . import core, inject, video_tools, workflow_tools
+    from . import assets, core, inject, video_tools, workflow_tools
 except ImportError:  # 允许在包外单独 import（单元测试）
+    import assets
     import core
     import inject
     import video_tools
@@ -258,6 +259,7 @@ class DatabaseService:
                     "key": av,
                     "file": display,
                     "files": files,
+                    "needsMetadata": assets.missing_metadata(entry),
                     "paths": paths,
                     "modelName": entry.get("modelName") or "",
                     "AIR": entry.get("AIR") or "",
@@ -508,6 +510,8 @@ class CivitaiService:
         if self.database.corrupt:
             raise core.DBError("数据库损坏：{}".format(self.database.error))
 
+        if action == "assets":
+            return assets.run(self, params, cancel, progress)
         if action == "scan":
             return self._scan(params, log, progress, cancel)
         if action == "verify":
@@ -749,6 +753,7 @@ class CivitaiService:
         stats = self.database.stats()
         job = self.jobs.snapshot()
         return {
+            "assetRevision": 2,
             "db_path": self.config.db_path,
             "comfyui_root": self.config.comfyui_root,
             "models_root": self.config.models_root,

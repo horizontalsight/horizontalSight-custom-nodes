@@ -389,7 +389,10 @@ def validate_db_entry(entry):
                 if not isinstance(value, str):
                     errors.append("{}[{}] 必须是字符串".format(key, i))
 
-    for key in ("modelName", "AIR", "type", "baseModel", "baseModelType",
+    words = entry.get("trainedWords", [])
+    if not isinstance(words, list) or not all(isinstance(w, str) for w in words):
+        errors.append("trainedWords 必须是字符串数组")
+    for key in ("versionName", "modelName", "AIR", "type", "baseModel", "baseModelType",
                 "error", "url", "queriedAt", "lastTriedAt"):
         value = entry.get(key)
         if value is not None and not isinstance(value, str):
@@ -670,6 +673,11 @@ def query_by_autov2(av, api_base=API_BASE_DEFAULT, timeout=20, retries=3,
                 "AIR": air,
                 "modelId": mid,
                 "modelVersionId": vid,
+                "versionName": data.get("name") or "",
+                "trainedWords": [w.strip() for w in (data.get("trainedWords") or [])
+                                 if isinstance(w, str) and w.strip()] if isinstance(data.get("trainedWords"), list) else [],
+                "metadataCheckedAt": now_str(),
+                "wordsSource": "Civitai" if data.get("trainedWords") else "",
                 "url": ("https://civitai.red/models/{}?modelVersionId={}".format(mid, vid)
                         if mid and vid else ""),
                 "type": model.get("type"),
@@ -732,12 +740,12 @@ def select_query_keys(db, mode="new", selected=None):
     for av, entry in (db or {}).items():
         if not isinstance(entry, dict) or is_pending_key(av):
             continue
-        if entry.get("AIR") and not entry.get("failed"):
-            continue
         if mode == "selected":
             if selected is None or av not in selected:
                 continue
             keys.append(av)
+            continue
+        if entry.get("AIR") and not entry.get("failed"):
             continue
         if entry.get("ignored"):
             continue
@@ -786,7 +794,16 @@ def query_records(db, mode="new", api_base=API_BASE_DEFAULT, timeout=20,
 
         entry, error = query_by_autov2(av, api_base=api_base, timeout=timeout,
                                        retries=retries, cancel=cancel)
+        keep_good = bool(old.get("AIR") and not old.get("failed"))
+        if (keep_good and entry and old.get("modelVersionId")
+                and str(old["modelVersionId"]) != str(entry.get("modelVersionId"))):
+            entry, error = None, {"kind": "error", "message": "返回版本 ID 不一致，保留原记录"}
         if entry:
+            for field in ("versionName", "trainedWords"):
+                if old.get(field):
+                    entry[field] = old[field]
+            if old.get("trainedWords"):
+                entry["wordsSource"] = old.get("wordsSource") or "原有记录"
             entry["file"] = old_files
             entry["paths"] = old_paths
             entry["queriedAt"] = now_str()
@@ -796,7 +813,7 @@ def query_records(db, mode="new", api_base=API_BASE_DEFAULT, timeout=20,
             entry["error"] = None
             entry["failedCount"] = 0
             entry["ignored"] = bool(old.get("ignored"))
-            db[av] = entry
+            db[av] = {**old, **entry}
             summary["ok"] += 1
             _log(log, "    [{}/{}] OK {} {}".format(i, total, av, entry.get("modelName")))
             consecutive_429 = 0
@@ -808,14 +825,15 @@ def query_records(db, mode="new", api_base=API_BASE_DEFAULT, timeout=20,
             if old_kind == "not_found" and kind != "not_found":
                 kind = "not_found"
                 message = "重查失败：{}".format(message)
-            entry = old
-            entry["failed"] = True
-            entry["failedKind"] = kind
-            entry["error"] = message
-            entry["queriedAt"] = now_str()
-            entry["lastTriedAt"] = entry["queriedAt"]
-            entry["failedCount"] = int(entry.get("failedCount") or 0) + 1
-            db[av] = entry
+            if not keep_good:
+                entry = old
+                entry["failed"] = True
+                entry["failedKind"] = kind
+                entry["error"] = message
+                entry["queriedAt"] = now_str()
+                entry["lastTriedAt"] = entry["queriedAt"]
+                entry["failedCount"] = int(entry.get("failedCount") or 0) + 1
+                db[av] = entry
             if kind == "not_found":
                 summary["not_found"] += 1
             elif kind == "no_air":

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Civitai 数据库</title>
-  <link rel="stylesheet" href="static/style.css?v=20261115-2">
+  <link rel="stylesheet" href="static/style.css?v=assets-21">
 </head>
 <body>
   <header class="top">
@@ -26,6 +26,7 @@
 
   <nav class="tabs">
     <button class="active" data-tab="models">模型库</button>
+    <button data-tab="assets">资产管理</button>
     <button data-tab="inject">PNG 注入</button>
     <button data-tab="video">视频转 PNG</button>
     <button data-tab="workflow">工作流整备</button>
@@ -36,10 +37,10 @@
     <section id="tab-models">
       <div class="toolbar">
         <input id="f-q" class="grow" type="text" placeholder="搜索模型名 / 文件名 / AutoV2 / AIR">
-        <select id="f-type"><option value="">全部类型</option></select>
-        <select id="f-base"><option value="">全部 baseModel</option></select>
-        <select id="f-status">
-          <option value="">全部状态</option>
+        <label for="f-type">类型</label><select id="f-type"></select>
+        <label for="f-base">基座模型</label><select id="f-base"></select>
+        <label for="f-status">状态</label><select id="f-status">
+          <option value="">全部</option>
           <option value="ok">已收录</option>
           <option value="new">待查询</option>
           <option value="not_found">未找到</option>
@@ -50,16 +51,20 @@
           <option value="missing_path">路径缺失</option>
         </select>
         <span class="hint">模型目录:</span>
-        <input id="f-path" type="text" placeholder="只显示该目录下的路径；留空显示全部" style="width:320px" title="按本地路径前缀筛选，默认是 ComfyUI 的 models 目录">
+        <input id="f-path" type="text" placeholder="只显示该目录下的路径；留空显示全部" style="width:320px" title="按本地路径前缀筛选，默认显示全部目录">
         <button id="btn-path-browse" type="button">浏览</button>
         <button id="btn-path-clear" type="button">全部</button>
         <label><input id="f-existing" type="checkbox"> 仅路径存在</label>
-        <span class="sep"></span>
+        <button id="reset-filters">重置所有筛选</button><strong id="filter-count"></strong>
+      </div>
+      <div class="toolbar">
         <button id="btn-scan" class="primary">扫描登记</button>
         <button id="btn-verify">校验路径</button>
         <button id="btn-hash-inc">增量哈希</button>
         <button id="btn-hash-full">全量哈希</button>
         <span class="sep"></span>
+        <button id="metadata-local" title="读取同名 .civitai.info 和 .json">本地补全</button>
+        <button id="metadata-online">联网补全缺失元数据</button>
         <button id="btn-query-new" class="primary">联网查询（新增）</button>
         <button id="btn-query-nf">重查未找到</button>
         <button id="btn-query-fail">重试失败</button>
@@ -70,6 +75,7 @@
         <span class="hint" id="sel-count"></span>
       </div>
 
+      <details id="metadata-report" hidden><summary></summary><pre></pre></details>
       <div class="table-wrap">
         <table>
           <thead>
@@ -100,6 +106,38 @@
           <option value="200">200/页</option>
         </select>
       </div>
+    </section>
+
+    <section id="tab-assets" hidden>
+      <p id="assets-restart" hidden>当前服务仍使用旧版。空闲时重启 ComfyUI 或独立面板即可启用新版报告和元数据补全。</p>
+      <div class="section-title"><h2>本地模型</h2><span class="hint">按文件哈希检查重复和移动。首次检查会读取模型文件，不删除文件。</span></div>
+      <div class="toolbar">
+        <button class="primary" id="asset-audit">检查重复与移动</button>
+        <button id="asset-link" hidden>确认补登记路径</button>
+        <span id="asset-status">在模型库右键选择「版本与使用记录」查看模型详情。</span>
+      </div>
+      <div class="card" id="asset-info" hidden></div>
+      <div class="section-title"><h2>作品引用</h2><span class="hint">递归读取 PNG 和 JSON。新扫描会替换上次的本地记录。</span></div>
+      <div class="toolbar">
+        <input id="asset-folder" class="grow" placeholder="图片或工作流目录">
+        <button data-browse="asset-folder">浏览</button>
+        <button class="primary" id="asset-scan">扫描作品</button>
+        <button id="asset-history">上次记录</button>
+      </div>
+      <div class="toolbar">
+        <div class="switch-view" role="group" aria-label="作品显示模式">
+          <button data-view="work">按作品查看</button><button data-view="model">按模型查看</button><button data-view="list">明细列表</button>
+        </div>
+        <button id="expand-all">全部展开</button><button id="collapse-all">全部收起</button>
+        <label><input id="asset-main" type="checkbox"> 仅主模型和 LoRA</label>
+        <input id="asset-search" class="grow" placeholder="筛选模型名、AutoV2 或作品路径">
+        <select id="asset-filter"><option value="">全部状态</option><option>缺失</option><option>路径变动</option><option>重名待核对</option><option>未登记</option><option>已匹配</option></select>
+        <span id="asset-total"></span>
+      </div>
+      <div id="asset-groups"></div>
+      <div class="table-wrap" id="asset-list" hidden><table><thead><tr><th>状态</th><th>模型引用</th><th>AutoV2</th><th>作品文件</th></tr></thead><tbody id="asset-rows"></tbody></table></div>
+      <button id="asset-more" hidden>显示更多</button>
+      <pre id="asset-errors"></pre>
     </section>
 
     <section id="tab-inject" hidden>
@@ -355,6 +393,6 @@
   <div id="modal-root"></div>
   <div class="toast" id="toast" hidden></div>
 
-  <script type="module" src="static/app.mjs?v=20261115-2"></script>
+  <script type="module" src="static/app.mjs?v=assets-21-facets"></script>
 </body>
 </html>

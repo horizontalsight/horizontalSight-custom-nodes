@@ -50,9 +50,6 @@ const S = {
   editKey: null,
   lastInject: null,
   lastVideo: null,
-  pathInitialized: false,
-  pathCleared: false,
-  lastModelsRoot: "",
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -135,7 +132,6 @@ async function loadAll() {
 
 function renderAll() {
   renderStats();
-  renderFilters();
   renderTable();
   renderSelection();
 }
@@ -157,19 +153,73 @@ function renderStats() {
   }
 }
 
-function fillSelect(select, placeholder, values, current) {
-  const html = [`<option value="">${esc(placeholder)}</option>`]
-    .concat(values.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`));
-  select.innerHTML = html.join("");
-  select.value = current && values.includes(current) ? current : "";
+const UNKNOWN = "__missing__";
+
+const FILTER_DELAY_MS = 150;
+let filterTimer;
+
+function bindFilterText(input, field) {
+  let composing = false;
+  function schedule() {
+    clearTimeout(filterTimer);
+    if (composing) return;
+    S.filters[field] = input.value;
+    S.page = 1;
+    filterTimer = setTimeout(renderTable, FILTER_DELAY_MS);
+  }
+  input.addEventListener("compositionstart", () => { composing = true; });
+  input.addEventListener("compositionend", () => { composing = false; schedule(); });
+  input.addEventListener("input", schedule);
+  input.addEventListener("keydown", e => {
+    if (e.key === "Enter" && !composing && !e.isComposing) renderTable();
+  });
 }
 
-function renderFilters() {
-  const types = [...new Set(S.rows.map((r) => r.type).filter(Boolean))].sort();
-  const bases = [...new Set(S.rows.map((r) => r.baseModel).filter(Boolean))].sort();
-  fillSelect($("#f-type"), "全部类型", types, S.filters.type);
-  fillSelect($("#f-base"), "全部 baseModel", bases, S.filters.base);
+function renderFilters(facets) {
+  for (const [id, field] of [["f-type","type"], ["f-base","base"]]) {
+    const counts = facets[field];
+    const current = S.filters[field];
+    const total = [...counts.values()].reduce((sum,n) => sum + n, 0);
+    // Keep a selected value visible even if another condition removes every match.
+    if (current && !counts.has(current)) counts.set(current, 0);
+    const keys = [...counts.keys()].sort((a,b) => Number(a === UNKNOWN) - Number(b === UNKNOWN) || a.localeCompare(b));
+    const sel = $("#" + id);
+    sel.innerHTML = `<option value="">全部 (${total})</option>` + keys.map(k =>
+      `<option value="${esc(k)}">${esc(k === UNKNOWN ? "未知 / 未识别" : k === "Other" ? "其他 Other" : k)} (${counts.get(k)})</option>`).join("");
+    sel.value = current;
+  }
+  const ready = S.state?.assetRevision >= 2;
+  $("#assets-restart").hidden = ready;
+  for (const id of ["metadata-online", "metadata-local"]) {
+    $("#" + id).disabled = !ready;
+    $("#" + id).title = ready ? "优先处理勾选项，无勾选时处理当前筛选结果" : "重启服务后可用";
+  }
 }
+
+function bindFilters() {
+  $("#reset-filters").onclick = () => {
+    S.filters = {q:"", type:"", base:"", status:"", path:"", existing:false};
+    for (const id of ["q","type","base","status","path"]) $("#f-" + id).value = "";
+    $("#f-existing").checked = false;
+    S.page = 1;
+    renderTable();
+  };
+  function fill(online) {
+    const scope = S.selected.size ? S.rows.filter(r => S.selected.has(r.key)) : filteredRows();
+    const eligible = scope.filter(r => !online || r.needsMetadata);
+    const limit = Math.max(0, Math.floor(Number($("#query-limit").value) || 0));
+    const selected = eligible.map(r => r.key);
+    if (!selected.length) return toast("当前范围没有待补全记录");
+    const target = S.selected.size ? "全部勾选项（含其他页）" : "当前筛选结果（含其他页）";
+    const message = online ? `向 ${S.config?.api_base || "配置的 API"} 查询模型 AutoV2，不上传作品和路径。`
+      : "只读取模型旁的 .civitai.info 和 .json，不联网。";
+    if (confirm(`范围：${target}，最多 ${limit ? Math.min(limit,selected.length) : selected.length} 条。\n${message}\n只填空缺的版本名和触发词，写入前备份。继续？`))
+      startJob("assets", {mode:"metadata", online, selected, limit});
+  }
+  $("#metadata-local").onclick = () => fill(false);
+  $("#metadata-online").onclick = () => fill(true);
+}
+
 
 function sortValue(row, key) {
   if (key === "AutoV2") return String(row.key || "").toLowerCase();
@@ -188,13 +238,11 @@ function pathMatches(path, directory) {
   return candidate === root || candidate.startsWith(root + "\\");
 }
 
-function filteredRows() {
+function filteredRows(facets = null) {
   const f = S.filters;
   const q = f.q.trim().toLowerCase();
   const pathQuery = f.path.trim();
   let rows = S.rows.filter((row) => {
-    if (f.type && row.type !== f.type) return false;
-    if (f.base && row.baseModel !== f.base) return false;
     if (f.status === "missing_path") {
       if (row.pathExists) return false;
     } else if (f.status && row.status !== f.status) {
@@ -210,7 +258,16 @@ function filteredRows() {
         ...(row.files || []), ...(row.paths || [])].join(" ").toLowerCase();
       if (!hay.includes(q)) return false;
     }
-    return true;
+    const type = row.type || UNKNOWN;
+    const base = row.baseModel || UNKNOWN;
+    const matchesType = !f.type || type === f.type;
+    const matchesBase = !f.base || base === f.base;
+    // Each dropdown counts the result of changing only its own selection.
+    if (facets) {
+      if (matchesBase) facets.type.set(type, (facets.type.get(type) || 0) + 1);
+      if (matchesType) facets.base.set(base, (facets.base.get(base) || 0) + 1);
+    }
+    return matchesType && matchesBase;
   });
   const key = S.sort.key;
   const dir = S.sort.dir;
@@ -256,12 +313,16 @@ function rowHtml(row) {
 }
 
 function renderTable() {
-  const rows = filteredRows();
+  clearTimeout(filterTimer);
+  const facets = {type: new Map(), base: new Map()};
+  const rows = filteredRows(facets);
+  renderFilters(facets);
   const totalPages = Math.max(1, Math.ceil(rows.length / S.pageSize));
   S.page = Math.min(Math.max(1, S.page), totalPages);
   const start = (S.page - 1) * S.pageSize;
   const pageRows = rows.slice(start, start + S.pageSize);
   $("#rows").innerHTML = pageRows.map(rowHtml).join("");
+  $("#filter-count").textContent = `显示 ${rows.length} / ${S.rows.length} 条`;
   $("#pager-info").textContent = `共 ${rows.length} 条 · 第 ${S.page}/${totalPages} 页`;
   $("#page-now").textContent = String(S.page);
   $("#page-prev").disabled = S.page <= 1;
@@ -342,6 +403,9 @@ async function pollJob() {
         S.jobId = null;
         S.polling = false;
         await loadAll();
+        if (data.job.action === "assets" && data.job.result && data.job.state === "done") {
+          renderAssets(data.job.result);
+        }
         if (data.job.action === "inject" && data.job.result) {
           renderInjectResult(data.job.result);
         }
@@ -421,6 +485,7 @@ function showContextMenu(x, y, row) {
   };
   const separator = () => menu.appendChild(document.createElement("hr"));
 
+  item("版本与使用记录", () => openAsset(row.key));
   item("编辑", () => openEditor(row.key));
   item("删除", () => deleteEntry(row.key), false);
   separator();
@@ -523,6 +588,8 @@ async function openEditor(key) {
           <textarea data-f="file" rows="3">${esc((entry.file || []).join("\n"))}</textarea></label>
         <label class="field"><span>本地路径（每行一个）</span>
           <textarea data-f="paths" rows="3">${esc((entry.paths || []).join("\n"))}</textarea></label>
+        <label class="field"><span>版本名称</span><input data-f="versionName" value="${esc(entry.versionName)}"></label>
+        <label class="field"><span>触发词（每行一个）</span><textarea data-f="trainedWords">${esc((entry.trainedWords || []).join("\n"))}</textarea></label>
         <label class="field"><span>模型名</span><input data-f="modelName" type="text" value="${esc(entry.modelName || "")}"></label>
         <label class="field"><span>AIR</span><input data-f="AIR" type="text" value="${esc(entry.AIR || "")}"></label>
         <label class="field"><span>modelId</span><input data-f="modelId" type="number" value="${esc(entry.modelId ?? "")}"></label>
@@ -563,8 +630,9 @@ async function openEditor(key) {
     const field = (name) => modal.querySelector(`[data-f="${name}"]`);
     const fill = (value) => {
       field("file").value = (value.file || []).join("\n");
+      field("trainedWords").value = (value.trainedWords || []).join("\n");
       field("paths").value = (value.paths || []).join("\n");
-      for (const name of ["modelName", "AIR", "url", "type", "baseModel",
+      for (const name of ["versionName", "modelName", "AIR", "url", "type", "baseModel",
         "baseModelType", "queriedAt", "lastTriedAt", "error"]) {
         field(name).value = value[name] ?? "";
       }
@@ -589,8 +657,12 @@ async function openEditor(key) {
     modal.querySelector("[data-save]").addEventListener("click", async () => {
       const updated = JSON.parse(JSON.stringify(entry));
       updated.file = splitLines(field("file").value);
+      updated.trainedWords = [...new Set(splitLines(field("trainedWords").value))];
+      if (JSON.stringify(updated.trainedWords) !== JSON.stringify(entry.trainedWords || [])) {
+        updated.wordsSource = updated.trainedWords.length ? "手动填写" : "";
+      }
       updated.paths = splitLines(field("paths").value);
-      for (const name of ["modelName", "AIR", "url", "type", "baseModel",
+      for (const name of ["versionName", "modelName", "AIR", "url", "type", "baseModel",
         "baseModelType", "error"]) {
         updated[name] = field(name).value.trim() || null;
       }
@@ -607,6 +679,7 @@ async function openEditor(key) {
         });
         closeModal();
         await loadAll();
+        if (!$("#tab-assets").hidden) openAsset(key);
         toast("已保存");
       } catch (error) {
         toast("保存失败：" + error.message, true);
@@ -916,30 +989,10 @@ function joinPath(root, child) {
     + (String(root).includes("\\") ? "\\" : "/") + child;
 }
 
-function defaultModelsRoot() {
-  if (S.state && S.state.models_root) return S.state.models_root;
-  if (S.config && S.config.comfyui_root) return joinPath(S.config.comfyui_root, "models");
-  return "";
-}
-
 function updateModelsPreview() {
   const root = $("#cfg-comfyui-root") ? $("#cfg-comfyui-root").value.trim() : "";
   const models = root ? joinPath(root, "models") : "";
   if ($("#cfg-models-root")) $("#cfg-models-root").value = models;
-}
-
-function applyModelPathDefault(force = false) {
-  const root = defaultModelsRoot();
-  if (!root) return;
-  S.lastModelsRoot = root;
-  if (!force && S.pathCleared) return;
-  if (!force && S.pathInitialized) return;
-  const input = $("#f-path");
-  if (!input) return;
-  input.value = root;
-  S.filters.path = root;
-  S.pathInitialized = true;
-  renderTable();
 }
 
 async function loadConfig() {
@@ -947,7 +1000,6 @@ async function loadConfig() {
     const data = await api("config");
     S.config = data.config;
     renderConfig();
-    applyModelPathDefault();
   } catch (error) {
     toast("读取设置失败：" + error.message, true);
   }
@@ -991,7 +1043,6 @@ async function saveConfig() {
   if (!S.config) return;
   const cfg = JSON.parse(JSON.stringify(S.config));
   const oldDb = cfg.db_path;
-  const oldModelsRoot = S.lastModelsRoot;
   cfg.db_path = $("#cfg-db").value.trim();
   if (oldDb !== cfg.db_path && !confirm("数据库路径已改变，保存后会立即加载新库。继续？")) return;
   cfg.api_base = $("#cfg-api").value.trim() || "https://civitai.red";
@@ -1026,11 +1077,6 @@ async function saveConfig() {
     S.config = data.config;
     renderConfig();
     await loadAll();
-    if (!S.filters.path || S.filters.path === oldModelsRoot) {
-      S.pathCleared = false;
-      S.pathInitialized = false;
-      applyModelPathDefault(true);
-    }
     toast("设置已保存");
   } catch (error) {
     toast("保存设置失败：" + error.message, true);
@@ -1068,7 +1114,176 @@ async function openHealth() {
 // ---------------------------------------------------------------------------
 // 事件绑定
 // ---------------------------------------------------------------------------
+let assetRows = [], assetLimit = 200, assetView = "work", expandGroups = null;
+const roles = {checkpoint:"主模型", diffusionmodel:"扩散模型", lora:"LoRA", textencoder:"文本编码器", vae:"VAE", controlnet:"ControlNet", upscaler:"放大模型"};
+const basename = path => String(path || "").split(/[\\/]/).pop();
+const sizeText = n => (n / 1048576).toFixed(1) + " MiB";
+const pathButton = p => `<button data-locate="${esc(p)}">打开目录</button> <button data-copy-path="${esc(p)}">复制路径</button>`;
+
+function showReferences() {
+  const query = $("#asset-search").value.toLowerCase().trim();
+  const state = $("#asset-filter").value;
+  const main = $("#asset-main").checked;
+  const rows = assetRows.filter(r => (!state || r.state === state) &&
+    (!main || ["checkpoint","diffusionmodel","lora"].includes(r.kind)) &&
+    [r.source, r.model, r.key, byKey(r.key)?.modelName].some(v => String(v || "").toLowerCase().includes(query)));
+  $("#asset-total").textContent = `${rows.length} 条引用 · ${new Set(rows.map(r => r.source)).size} 个文件`;
+  const flat = assetView === "list", work = assetView === "work";
+  for (const b of $$("[data-view]")) b.setAttribute("aria-pressed", String(b.dataset.view === assetView));
+  for (const id of ["expand-all","collapse-all","asset-groups"]) $("#" + id).hidden = flat;
+  $("#asset-list").hidden = !flat;
+  const groups = new Map();
+  if (!flat) for (const row of rows) {
+    const key = work ? row.source : row.key || row.model;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  const count = flat ? rows.length : groups.size;
+  $("#asset-more").hidden = count <= assetLimit;
+  $("#asset-more").textContent = `显示更多（剩余 ${Math.max(0,count - assetLimit)}）`;
+  $("#asset-rows").innerHTML = flat ? rows.slice(0, assetLimit).map(r =>
+    `<tr><td>${esc(r.state)}</td><td>${esc(r.model)}</td><td>${esc(r.key)}</td><td>${esc(r.source)}</td></tr>`).join("") : "";
+  const container = $("#asset-groups");
+  container.innerHTML = "";
+  if (flat) return;
+  const root = $("#asset-folder").value;
+  for (const [,items] of [...groups].slice(0,assetLimit)) {
+    const first = items[0], title = work ? first.source : first.model;
+    const label = work ? title : byKey(first.key)?.modelName || title;
+    const total = work ? items.length : new Set(items.map(r => r.source)).size;
+    const details = document.createElement("details");
+    const problem = items.filter(r => r.state !== "已匹配").length;
+    details.innerHTML = `<summary><b>${esc(work && root && label.startsWith(root) ? label.slice(root.length).replace(/^[\\/]/,"") : label)}</b>
+      ${work ? "" : esc(first.key)} · ${total} ${work ? "条引用" : "个文件"} ${problem ? `<em>${problem} 条待核对</em>` : ""}</summary>`;
+    details.ontoggle = () => {
+      if (!details.open || details.children.length > 1) return;
+      const body = document.createElement("div");
+      body.innerHTML = (work ? pathButton(title) : "") + items.map(r =>
+        `<div class="ref-line"><strong>${esc(roles[r.kind] || r.kind)}</strong>
+        <span>${esc(work ? r.model : r.source)}</span>
+        <span>${esc(r.state)} · ${esc(r.key)}</span>${work ? "" : pathButton(r.source)}</div>`).join("");
+      details.append(body);
+    };
+    container.append(details);
+    details.open = expandGroups ?? (work && count <= 200);
+  }
+}
+
+function openAsset(key) {
+  $('nav.tabs button[data-tab="assets"]').click();
+  startJob("assets", {mode: "detail", key});
+}
+
+function renderVersion(data, info) {
+  const versions = data.versions.map(v => ({file: byKey(v.key)?.file, exists: byKey(v.key)?.pathExists, ...v}));
+  const current = versions.find(v => v.key === data.key);
+  const words = data.words || [];
+  const uses = new Set((data.history?.rows || []).filter(r => r.key === data.key).map(r => r.source)).size;
+  const label = v => v.name || (v.file || "").replace(/\.[^.]+$/, "") || v.id || v.key;
+  $("#asset-status").textContent = data.history ? "引用快照 " + data.history.time : "尚未扫描作品";
+  info.innerHTML = `<div class="version-panel">
+    <div>${data.image ? '<img alt="本地模型预览" src="data:image/jpeg;base64,' + data.image + '">' : "暂无本地预览"}</div>
+    <div><h2>${esc(data.name || current.file || data.key)}</h2>
+    <p>${esc(data.modelType || "未知类型")} · ${esc(data.base || "未知基座")} · 当前快照 ${uses} 个作品</p>
+    <h3>模型版本</h3>${versions.map(v =>
+      `<button data-version="${esc(v.key)}" class="${v.key === data.key ? "primary" : ""}" title="${esc(v.file)}">${esc(label(v))}${v.exists ? "" : " · 路径失效"}</button>`).join(" ")}
+    <p>${esc(current.path || current.file || "无路径")}</p>
+    <p>版本 ID ${esc(current.id || "—")} · AutoV2 ${esc(data.key)}</p>
+    <h3>触发词 ${words.length ? "· " + esc(data.source || "已有记录") : ""}</h3>
+    ${words.map(w => `<button data-word="${esc(w)}" title="点击复制">${esc(w)}</button>`).join(" ") ||
+       (data.checked ? "已查询，无触发词" : "暂无，可在模型库补全或手动填写")}
+    <p><button id="asset-edit">编辑当前版本</button> ${current.exists && current.path ? pathButton(current.path) : ""}
+    ${data.url && /^https?:\/\//i.test(data.url) ? `<a href="${esc(data.url)}" target="_blank" rel="noopener noreferrer">Civitai ↗</a>` : ""}</p></div></div>`;
+  $$("[data-version]", info).forEach(b => b.onclick = () => openAsset(b.dataset.version));
+  $$("[data-word]", info).forEach(b => b.onclick = () => copyText(b.dataset.word));
+  $("#asset-edit").onclick = () => openEditor(data.key);
+}
+
+function renderAssets(data) {
+  if (data.metadata) {
+    const report = $("#metadata-report");
+    report.hidden = false;
+    report.open = !!data.errors.length;
+    $("summary",report).textContent = `检查 ${data.checked} / ${data.total} · 补全 ${data.filled} 条 · 失败 ${data.errors.length} 条`;
+    $("pre",report).textContent = data.errors.join("\n") || "未覆盖已有版本名或触发词。";
+    return;
+  }
+  const info = $("#asset-info"), link = $("#asset-link");
+  link.hidden = true;
+  $("#asset-errors").textContent = (data.errors || data.history?.errors || []).join("\n");
+  if (data.rows || data.versions) {
+    const history = data.rows ? data : data.history;
+    info.hidden = !data.versions;
+    if (data.versions) renderVersion(data, info);
+    else $("#asset-status").textContent = `${data.time} · 已扫描 ${data.count} 个文件，读取失败 ${data.errors.length} 个`;
+    assetRows = history?.rows || [];
+    $("#asset-folder").value = history?.folder || "";
+    $("#asset-search").value = data.key || "";
+    $("#asset-filter").value = "";
+    $("#asset-main").checked = false;
+    assetLimit = 200;
+    expandGroups = null;
+    showReferences();
+    return;
+  }
+  const links = Object.entries(data.links);
+  $("#asset-status").textContent = `检查 ${data.count} 个模型 · 重复 ${data.duplicates.length} 组 · ${data.linked ? "已补登记" : "可补登记"} ${links.length} 个` +
+    (data.extra ? " · 重复副本约 " + sizeText(data.extra) : "");
+  const groups = data.groups || data.duplicates.map(paths => ({paths}));
+  info.innerHTML = links.map(([key, path]) => {
+    const move = data.moves?.[key];
+    return `<article><strong>${esc(move?.name || basename(path))}</strong> · AutoV2 ${esc(key)}
+      <p>原路径　${esc(move?.old?.join(" / ") || "未记录")}</p><p>新路径　${esc(path)} ${pathButton(path)}</p></article>`;
+  }).join("") + groups.map((g,i) =>
+    `<details><summary>重复组 ${i+1} · ${g.paths.length} 条路径 ${g.sha256 ? `· 每份 ${sizeText(g.size)} · 独立文件 ${g.copies} 个 · 重复副本约 ${sizeText(g.extra)}` : ""}</summary>
+    ${g.sha256 ? `<p class="mono">SHA256　${esc(g.sha256)}</p>` : ""}
+    ${g.paths.map(p => `<p>${esc(p)} ${pathButton(p)}</p>`).join("")}</details>`).join("");
+  info.hidden = !info.innerHTML;
+  link.hidden = !links.length || data.linked;
+  link.onclick = () => {
+    if (confirm(`为以上 ${links.length} 个 AutoV2 记录添加新路径？将备份数据库并保留旧路径。`))
+      startJob("assets", {mode: "link", links: data.links});
+  };
+}
+
+function bindAssets() {
+  const pref = "horizontalSight.assetView";
+  try {
+    const saved = localStorage.getItem(pref);
+    if (["work","model","list"].includes(saved)) assetView = saved;
+  } catch {}
+  for (const b of $$("[data-view]")) b.onclick = () => {
+    assetView = b.dataset.view;
+    try { localStorage.setItem(pref,assetView); } catch {}
+    expandGroups = null;
+    assetLimit = 200;
+    showReferences();
+  };
+  for (const id of ["expand-all","collapse-all"]) $("#" + id).onclick = () => {
+    expandGroups = id === "expand-all";
+    for (const d of $$("#asset-groups details")) d.open = expandGroups;
+  };
+  $("#tab-assets").addEventListener("click", e => {
+    const b = e.target.closest("button");
+    if (b?.dataset.locate) reveal({paths:[b.dataset.locate]}).catch(err => toast(err.message,true));
+    if (b?.dataset.copyPath) copyText(b.dataset.copyPath);
+  });
+  $("#asset-audit").onclick = () => startJob("assets", {mode: "audit"});
+  $("#asset-scan").onclick = () => {
+    const folder = $("#asset-folder").value.trim();
+    if (!folder) return toast("请选择作品目录", true);
+    startJob("assets", {mode: "usage", folder});
+  };
+  $("#asset-history").onclick = () => startJob("assets", {mode: "history"});
+  $("#asset-more").onclick = () => { assetLimit += 200; showReferences(); };
+  $("#asset-main").onchange = $("#asset-filter").onchange = $("#asset-search").oninput = () => { assetLimit = 200; showReferences(); };
+  showReferences();
+}
+
+
 function bind() {
+  bindAssets();
+  bindFilters();
   $$("nav.tabs button").forEach((button) => {
     button.addEventListener("click", () => {
       $$("nav.tabs button").forEach((b) => b.classList.toggle("active", b === button));
@@ -1093,9 +1308,7 @@ function bind() {
   $("#btn-refresh").addEventListener("click", loadAll);
   $("#btn-health").addEventListener("click", openHealth);
 
-  $("#f-q").addEventListener("input", (event) => {
-    S.filters.q = event.target.value; S.page = 1; renderTable();
-  });
+  bindFilterText($("#f-q"), "q");
   $("#f-type").addEventListener("change", (event) => {
     S.filters.type = event.target.value; S.page = 1; renderTable();
   });
@@ -1105,17 +1318,9 @@ function bind() {
   $("#f-status").addEventListener("change", (event) => {
     S.filters.status = event.target.value; S.page = 1; renderTable();
   });
-  $("#f-path").addEventListener("input", (event) => {
-    S.filters.path = event.target.value;
-    S.pathInitialized = true;
-    S.pathCleared = false;
-    S.page = 1;
-    renderTable();
-  });
+  bindFilterText($("#f-path"), "path");
   $("#btn-path-browse").addEventListener("click", () => openBrowse("f-path"));
   $("#btn-path-clear").addEventListener("click", () => {
-    S.pathCleared = true;
-    S.pathInitialized = true;
     S.filters.path = "";
     $("#f-path").value = "";
     S.page = 1;
